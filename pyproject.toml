@@ -38,9 +38,9 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 
 [tool.pyright]
-include = ["src", "tests", "scripts"]
+include = ["src", "tests", "scripts", "eval"]
 exclude = [".venv", "**/__pycache__"]
-extraPaths = ["src"]
+extraPaths = ["src", "."]
 venvPath = "."
 venv = ".venv"
 pythonVersion = "3.11"
