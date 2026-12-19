@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+*.egg-info/
+
+# Environment & Secrets
+.env
+.env.local
+
+# Models, Weights & Datasets (download at runtime or cache locally)
+models/
+weights/
+datasets/
+*.onnx
+*.pt
+*.pth
+*.bin
+
+# Runtime / Evidence
+logs/
+*.log
+evidence/
+*.mp4
+*.avi
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

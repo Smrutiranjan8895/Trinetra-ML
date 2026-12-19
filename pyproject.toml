@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=69.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "trinetra-ml"
+version = "0.1.0"
+description = "ONNX-based ML inference worker for Trinetra (Face, Liveness, Multi-Camera Re-ID)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=1.26.0",
+  "onnxruntime>=1.19.0",
+  "opencv-python-headless>=4.10.0",
+  "pydantic>=2.7.0",
+  "websockets>=13.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "jsonschema>=4.23.0",
+  "pytest>=8.3.0",
+  "ruff>=0.8.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

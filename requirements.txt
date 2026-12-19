@@ -1,0 +1,8 @@
+numpy==2.2.3
+onnxruntime==1.21.0
+opencv-python-headless==4.11.0.86
+pydantic==2.10.6
+websockets==15.0
+jsonschema==4.23.0
+pytest==8.3.5
+ruff==0.9.9
