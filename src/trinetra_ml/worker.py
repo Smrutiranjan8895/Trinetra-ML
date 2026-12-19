@@ -1,4 +1,4 @@
-"""Resilient /ws/worker WebSocket client orchestrating Face, Enrollment, and Heartbeats."""
+"""Resilient /ws/worker WebSocket client orchestrating Face, Liveness, and Multi-Camera Re-ID."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from trinetra_ml.capture.frame_queue import (
     encode_jpeg_bgr,
 )
 from trinetra_ml.config import MlConfig
+from trinetra_ml.evidence.evidence_store import EvidenceStore
 from trinetra_ml.face.detector import FaceDetector
 from trinetra_ml.face.embedder import FaceEmbedder
 from trinetra_ml.face.liveness import FaceLivenessChecker
@@ -33,6 +34,10 @@ from trinetra_ml.protocol import (
     SyncFaceGalleryCommand,
     WorkerHealthEvent,
 )
+from trinetra_ml.reid.associator import GlobalTrackAssociator
+from trinetra_ml.reid.osnet_embedder import OsnetEmbedder
+from trinetra_ml.reid.person_detector import PersonDetector
+from trinetra_ml.reid.pipeline import ReidPipeline
 
 logger = logging.getLogger(__name__)
 
@@ -64,10 +69,34 @@ class TrinetraMlWorker:
             gallery=self.gallery,
         )
 
+        self.evidence = EvidenceStore(max_items=250)
+        self.person_detector = PersonDetector(
+            yolo_onnx_path=models_path / "yolov8n.onnx",
+            device=config.ml_device,
+        )
+        self.osnet_embedder = OsnetEmbedder(
+            osnet_onnx_path=models_path / "osnet_x0_25.onnx",
+            device=config.ml_device,
+        )
+        self.associator = GlobalTrackAssociator(
+            t_assoc=config.t_assoc,
+            t_margin=config.t_margin,
+            t_gap_max_s=float(config.t_gap_max_s),
+            rolling_window=config.rolling_window,
+            min_crops_for_match=3,
+        )
+        self.reid_pipeline = ReidPipeline(
+            detector=self.person_detector,
+            embedder=self.osnet_embedder,
+            associator=self.associator,
+            evidence=self.evidence,
+            min_crop_height=config.min_crop_height,
+        )
+
         self.queues = CameraFrameQueues(max_queue_depth=config.max_queue_depth)
         self.camera_configs: dict[str, CameraConfigCommand] = {}
-        self.fps_counters: dict[str, float] = {}
         self._frame_counts: dict[str, int] = {}
+        self._stride_counters: dict[str, int] = {}
         self._last_fps_ts = time.monotonic()
 
     async def run_forever(self) -> None:
@@ -87,7 +116,7 @@ class TrinetraMlWorker:
                     await asyncio.gather(
                         self._recv_loop(ws),
                         self._heartbeat_loop(ws),
-                        self._preview_loop(ws),
+                        self._processing_loop(ws),
                     )
             except asyncio.CancelledError:
                 raise
@@ -109,12 +138,16 @@ class TrinetraMlWorker:
             frame_bgr = decode_jpeg_bgr(jpeg)
             if frame_bgr is None:
                 return
-            self.queues.push(
-                FrameItem(camera_id=camera_id, frame_bgr=frame_bgr, received_s=time.monotonic())
-            )
-            self._frame_counts[camera_id] = self._frame_counts.get(camera_id, 0) + 1
+            self.push_decoded_frame(camera_id, frame_bgr)
         except Exception as exc:
             logger.debug("Dropped malformed binary frame: %s", exc)
+
+    def push_decoded_frame(self, camera_id: str, frame_bgr: Any) -> None:
+        """Push a decoded BGR frame from WS or local/replay capture into the bounded queue."""
+        self.queues.push(
+            FrameItem(camera_id=camera_id, frame_bgr=frame_bgr, received_s=time.monotonic())
+        )
+        self._frame_counts[camera_id] = self._frame_counts.get(camera_id, 0) + 1
 
     async def _handle_text_command(self, ws: Any, raw: str) -> None:
         try:
@@ -133,6 +166,10 @@ class TrinetraMlWorker:
                 [(t.voter_id, t.embedding) for t in sync.templates]
             )
             logger.info("Synced %d face template(s) into in-memory gallery", loaded)
+        elif msg_type == "reset_gallery":
+            self.gallery.replace_all([])
+            self.reid_pipeline.reset()
+            logger.info("Cleared face gallery, Re-ID tracks, and evidence store (end-of-day)")
         elif msg_type == "start_face_scan":
             scan = StartFaceScanCommand.model_validate(data)
             asyncio.create_task(self._execute_face_scan(ws, scan))
@@ -141,23 +178,39 @@ class TrinetraMlWorker:
             asyncio.create_task(self._execute_enroll(ws, enroll))
 
     async def _execute_face_scan(self, ws: Any, cmd: StartFaceScanCommand) -> None:
-        # Allow a brief window to accumulate fresh frames if the camera just started
         await asyncio.sleep(0.8)
         frames = self.queues.get_recent_frames(cmd.camera_id, count=5)
         result = await asyncio.to_thread(
-            self.face_pipeline.verify_from_frames,
-            cmd.session_id,
-            cmd.claimed_voter_id,
+            self._run_face_scan_with_track_binding,
+            cmd,
             frames,
         )
         await ws.send(result.model_dump_json(exclude_none=True))
         logger.info(
-            "Sent face_result session=%s voter=%s score=%.3f liveness=%s",
+            "Sent face_result session=%s voter=%s track=%s score=%.3f liveness=%s",
             cmd.session_id,
             cmd.claimed_voter_id,
+            result.track_id,
             result.face_score,
             result.liveness,
         )
+
+    def _run_face_scan_with_track_binding(self, cmd: StartFaceScanCommand, frames: list[Any]) -> Any:
+        track_id: str | None = None
+        track_candidates = []
+        if frames:
+            detected_faces = self.detector.detect(frames[-1])
+            track_id, track_candidates = self.reid_pipeline.resolve_face_station_track(
+                cmd.camera_id, detected_faces
+            )
+        result = self.face_pipeline.verify_from_frames(
+            cmd.session_id,
+            cmd.claimed_voter_id,
+            frames,
+            track_id=track_id,
+        )
+        result.track_candidates = track_candidates
+        return result
 
     async def _execute_enroll(self, ws: Any, cmd: EnrollVoterCommand) -> None:
         await asyncio.sleep(1.2)
@@ -171,22 +224,39 @@ class TrinetraMlWorker:
         await ws.send(result.model_dump_json(exclude_none=True))
         logger.info("Sent enroll_result voter=%s success=%s", cmd.voter_id, result.success)
 
-    async def _preview_loop(self, ws: Any) -> None:
-        """Annotate latest FACE_STATION frames with bounding boxes and stream back to Node."""
+    async def _processing_loop(self, ws: Any) -> None:
+        """Process queued camera frames for Re-ID sightings and annotated MJPEG previews."""
         while True:
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(0.12)
             for cam_id, cfg in list(self.camera_configs.items()):
                 if cfg.status != "online":
                     continue
                 item = self.queues.pop_latest(cam_id)
                 if item is None:
                     continue
-                if cfg.zone == "FACE_STATION":
-                    annotated = await asyncio.to_thread(self._annotate_face_frame, item.frame_bgr)
-                    jpeg = encode_jpeg_bgr(annotated, quality=68)
-                    await ws.send(encode_binary_frame(cam_id, jpeg))
 
-    def _annotate_face_frame(self, frame_bgr: Any) -> Any:
+                if cfg.zone == "UNASSIGNED":
+                    continue
+
+                # Run Re-ID person detection, tracking, and cross-camera association
+                sightings, annotated = await asyncio.to_thread(
+                    self.reid_pipeline.process_frame,
+                    cam_id,
+                    cfg.zone,
+                    item.frame_bgr,
+                    item.received_s,
+                )
+
+                for s in sightings:
+                    await ws.send(s.model_dump_json(exclude_none=True))
+
+                if cfg.zone == "FACE_STATION":
+                    annotated = await asyncio.to_thread(self._overlay_faces, annotated)
+
+                jpeg = encode_jpeg_bgr(annotated, quality=68)
+                await ws.send(encode_binary_frame(cam_id, jpeg))
+
+    def _overlay_faces(self, frame_bgr: Any) -> Any:
         out = frame_bgr.copy()
         faces = self.detector.detect(out)
         for idx, f in enumerate(faces[:2]):
@@ -209,9 +279,7 @@ class TrinetraMlWorker:
             await asyncio.sleep(self.config.heartbeat_interval_s)
             now = time.monotonic()
             dt = max(0.1, now - self._last_fps_ts)
-            fps_map = {
-                cam: round(cnt / dt, 2) for cam, cnt in self._frame_counts.items()
-            }
+            fps_map = {cam: round(cnt / dt, 2) for cam, cnt in self._frame_counts.items()}
             self._frame_counts.clear()
             self._last_fps_ts = now
 

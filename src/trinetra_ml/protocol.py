@@ -37,6 +37,11 @@ class ReidSightingEvent(BaseModel):
     frame_ref: str = Field(min_length=1)
 
 
+class TrackCandidate(BaseModel):
+    track_id: str = Field(min_length=1)
+    area: float = Field(ge=0.0)
+
+
 class FaceResultEvent(BaseModel):
     type: Literal["face_result"] = "face_result"
     event_id: str = Field(min_length=1)
@@ -47,6 +52,7 @@ class FaceResultEvent(BaseModel):
     quality: float = Field(ge=0.0, le=1.0)
     duplicate_candidates: list[DuplicateCandidate] = Field(default_factory=list)
     track_id: str | None = None
+    track_candidates: list[TrackCandidate] = Field(default_factory=list)
 
 
 class EnrollResultEvent(BaseModel):
@@ -97,3 +103,7 @@ class FaceGalleryEntry(BaseModel):
 class SyncFaceGalleryCommand(BaseModel):
     type: Literal["sync_face_gallery"] = "sync_face_gallery"
     templates: list[FaceGalleryEntry] = Field(default_factory=list)
+
+
+class ResetGalleryCommand(BaseModel):
+    type: Literal["reset_gallery"] = "reset_gallery"

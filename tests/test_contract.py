@@ -11,6 +11,7 @@ from trinetra_ml.protocol import (
     FaceGalleryEntry,
     FaceResultEvent,
     ReidSightingEvent,
+    ResetGalleryCommand,
     StartFaceScanCommand,
     SyncFaceGalleryCommand,
     WorkerHealthEvent,
@@ -95,6 +96,9 @@ class ContractValidationTests(unittest.TestCase):
             templates=[FaceGalleryEntry(voter_id="V1001", embedding=[0.25, 0.75])]
         ).model_dump(mode="json", exclude_none=True)
         jsonschema.validate(instance=sync_cmd, schema=defs["SyncFaceGalleryCmd"])
+
+        reset_cmd = ResetGalleryCommand().model_dump(mode="json", exclude_none=True)
+        jsonschema.validate(instance=reset_cmd, schema=defs["ResetGalleryCmd"])
 
 
 if __name__ == "__main__":

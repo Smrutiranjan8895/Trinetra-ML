@@ -1,4 +1,4 @@
-"""Download open-source ONNX models (SCRFD, ArcFace MobileFaceNet, MiniFASNet) into models/."""
+"""Download and export open-source ONNX models (SCRFD, ArcFace, YOLOv8n, OSNet/MiniFASNet info)."""
 
 from __future__ import annotations
 
@@ -11,10 +11,6 @@ from pathlib import Path
 BUFFALO_SC_URL = (
     "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_sc.zip"
 )
-MINIFASNET_V2_URL = (
-    "https://github.com/minivision-ai/Silent-Face-Anti-Spoofing/raw/master/"
-    "resources/anti_spoof_models/2.7_80x80_MiniFASNetV2.onnx"
-)
 
 
 def download_bytes(url: str) -> bytes:
@@ -25,8 +21,13 @@ def download_bytes(url: str) -> bytes:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Download ONNX models for Trinetra-ML")
+    parser = argparse.ArgumentParser(description="Download/export ONNX models for Trinetra-ML")
     parser.add_argument("--out-dir", default="models", help="Target directory for ONNX models")
+    parser.add_argument(
+        "--export-yolo",
+        action="store_true",
+        help="Export yolov8n.onnx using ultralytics if installed",
+    )
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir)
@@ -48,10 +49,23 @@ def main() -> None:
     else:
         print("[skip] SCRFD + ArcFace ONNX models already present")
 
-    # 2. MiniFASNetV2 ONNX (note: Silent-Face repo stores .pth; ONNX export or converted file optional)
+    # 2. YOLOv8n ONNX export (if ultralytics is available)
+    yolo_path = out_dir / "yolov8n.onnx"
+    if args.export_yolo and not yolo_path.exists():
+        try:
+            from ultralytics import YOLO  # type: ignore[import-not-found]
+
+            model = YOLO("yolov8n.pt")
+            exported = Path(model.export(format="onnx", imgsz=640, simplify=True))
+            exported.replace(yolo_path)
+            print(f"[ok] Exported {yolo_path}")
+        except Exception as exc:
+            print(f"[warn] YOLOv8n export skipped ({exc})")
+
     print(
-        "[info] For MiniFASNet ONNX anti-spoof, place exported 80x80 ONNX at "
-        f"{out_dir / 'minifasnet_v2.onnx'} (heuristic liveness fallback active if absent)."
+        "[info] Optional ONNX models: "
+        f"{out_dir / 'minifasnet_v2.onnx'} (liveness) and "
+        f"{out_dir / 'osnet_x0_25.onnx'} (Re-ID). Fallbacks remain active if absent."
     )
 
 
